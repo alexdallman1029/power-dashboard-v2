@@ -79,3 +79,19 @@ def test_logs_do_not_show_message_text_or_amounts(capsys):
 if __name__ == "__main__":
     import pytest
     sys.exit(pytest.main([__file__, "-q"]))
+
+
+def test_an_only_test_send_does_not_block_the_real_send():
+    log = os.path.join(tempfile.mkdtemp(), "sent.json")
+    test, code = run(log, "--only", "East Site")
+    assert test == ["+15550000001"] and code == 0
+    assert json.load(open(log))[0]["test"] is True
+    real, _ = run(log)  # the scheduled run still texts everyone, East Site included
+    assert len(real) == 4
+
+
+def test_a_test_send_is_not_skipped_after_the_real_one():
+    log = os.path.join(tempfile.mkdtemp(), "sent.json")
+    run(log)
+    again, _ = run(log, "--only", "East Site")
+    assert again == ["+15550000001"]

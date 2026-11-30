@@ -6,11 +6,13 @@ Usage:
     python -m billing.send_bills --mode preview           # only the owners' preview (with every tenant's amount)
     python -m billing.send_bills --mode tenants           # only the tenant texts
     python -m billing.send_bills --send --mode tenants    # actually send
-    python -m billing.send_bills --send --only Owner      # send just one recipient (a careful test)
+    python -m billing.send_bills --send --only Owner      # send just one recipient (a test; see below)
     python -m billing.send_bills --send --mode tenants --force   # send again even though it already went out
 
 Each successful send is recorded in data/sent_log.json (month + recipient label + time), and a recipient is
 skipped if already sent for that billing month. Only successes are recorded, so a re-run retries failures.
+A send limited with --only is a TEST: it is recorded with "test": true and never counts as the real text, so a
+test before the 1st cannot make the scheduled owner preview or tenant texts skip anyone.
 Set SHOW_MESSAGES=1 to print message text; by default logs show only lengths, since the repo's logs are public.
 
 Environment (only needed with --send):
@@ -190,14 +192,18 @@ def load_sent_log(path: str | None = None) -> list[dict]:
 
 
 def was_sent(log: list[dict], ym: str, who: str) -> bool:
-    return any(r.get("ym") == ym and r.get("who") == who for r in log)
+    """True if the real text went out; test sends (--only) never count."""
+    return any(r.get("ym") == ym and r.get("who") == who and not r.get("test") for r in log)
 
 
-def record_sent(ym: str, who: str, path: str | None = None) -> None:
+def record_sent(ym: str, who: str, path: str | None = None, test: bool = False) -> None:
     """Remember a successful send (billing month + recipient label + time; never a number or an amount)."""
     path = path or SENT_LOG
     log = load_sent_log(path)
-    log.append({"ym": ym, "who": who, "at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M")})
+    entry = {"ym": ym, "who": who, "at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M")}
+    if test:
+        entry["test"] = True
+    log.append(entry)
     with open(path, "w", encoding="utf-8") as f:
         json.dump(log, f, indent=1)
 
@@ -269,10 +275,13 @@ def main() -> int:
     print("Dashboard link: " + ("set, will be added to the owner text" if dashboard_url
                                 else "NOT set (add a repository VARIABLE named DASHBOARD_URL under Settings > Secrets and variables > Actions > Variables)"))
     log = load_sent_log() if args.send else []
+    testing = bool(args.only)  # a hand-picked send is a test: it never blocks or counts as the real monthly text
+    if testing and args.send:
+        print("Test send (--only): recorded as a test, so the real scheduled texts will still go out")
 
     def deliver(who: str, number: str, body: str) -> bool:
         """Send once per billing month per recipient; True on success. Failures are never recorded, so a re-run retries them."""
-        if not args.force and was_sent(log, ym, who):
+        if not args.force and not testing and was_sent(log, ym, who):
             print(f"  skipped {who}: already sent for {ym} (use force to send again)")
             return True
         try:
@@ -280,9 +289,10 @@ def main() -> int:
         except Exception as e:  # keep going so one bad number doesn't block the rest
             print(f"  FAILED {who}: {e}")
             return False
-        record_sent(ym, who)
-        log.append({"ym": ym, "who": who})
-        print(f"  sent to {who}")
+        record_sent(ym, who, test=testing)
+        if not testing:
+            log.append({"ym": ym, "who": who})
+        print(f"  sent to {who}" + (" (test)" if testing else ""))
         return True
 
     failed = []
