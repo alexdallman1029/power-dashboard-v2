@@ -68,25 +68,33 @@ def _site_kwh(conn: sqlite3.Connection, billing_ym: str) -> dict[str, float]:
     out = {}
     for site in cfg.sites:
         kwh = 0.0  # no meter yet: shares the pools but has no usage of its own
-        if site.device_gid is not None and site.channel and not any(
-            _same_channel(site.device_gid, site.channel, g, ch) for name, g, ch, _ in borrowed if name != site.name
-        ):
-            kwh = _channel_kwh(conn, site.device_gid, site.channel, s, e)
+        if site.device_gid is not None:
+            for ch_name in site.channel_names:  # current name + names from before a rename
+                if not any(_same_channel(site.device_gid, ch_name, g, ch)
+                           for name, g, ch, _ in borrowed if name != site.name):
+                    kwh += _channel_kwh(conn, site.device_gid, ch_name, s, e)
         kwh += sum(k * _channel_kwh(conn, g, ch, s, e) for name, g, ch, k in borrowed if name == site.name)
         out[site.name] = kwh
     return out
 
 
 def grow_barn_kwh(conn: sqlite3.Connection, billing_ym: str) -> float:
-    """Grow barn power (never billed to tenants), less any of its circuits billed to a site this month."""
+    """Grow barn power (never billed to tenants), less any of its circuits billed to a site this
+    month: a site metered on the grow barn monitor (the Yurt), or one of its extra_meters."""
     cfg = load_config()
     if cfg.grow_barn_device is None:
         return 0.0
     start, end = billing_period_for_ym(billing_ym)
     s, e = start.isoformat(), end.isoformat()
     total = _device_total_pref_main(conn, cfg.grow_barn_device, s, e)
+    borrowed = cfg.borrowed(billing_ym)
     # scale fixes a mis-set Emporia multiplier, so take out the corrected (real) amount
-    lent = sum(k * _channel_kwh(conn, g, ch, s, e) for _, g, ch, k in cfg.borrowed(billing_ym) if g == cfg.grow_barn_device)
+    lent = sum(k * _channel_kwh(conn, g, ch, s, e) for _, g, ch, k in borrowed if g == cfg.grow_barn_device)
+    for site in cfg.sites:
+        if site.device_gid == cfg.grow_barn_device:
+            for ch_name in site.channel_names:
+                if not any(_same_channel(g, ch, site.device_gid, ch_name) for _, g, ch, _ in borrowed):
+                    lent += _channel_kwh(conn, site.device_gid, ch_name, s, e)
     return max(0.0, total - lent)
 
 
@@ -128,8 +136,8 @@ def _pool_inputs(conn: sqlite3.Connection, billing_ym: str, people_override: dic
     # Sites on the pole barn main panel sit outside the sub-panel, so they are carved out of the
     # shared shop whether or not anyone lives there. Counted by circuit, so it holds when a
     # circuit is billed to another site for a month (extra_meters).
-    main_circuits = {(s_.device_gid, (s_.channel or "").strip().lower()) for s_ in cfg.sites
-                     if s_.device_gid == POLE_BARN_MAIN_GID and s_.channel}
+    main_circuits = {(s_.device_gid, n.strip().lower()) for s_ in cfg.sites
+                     if s_.device_gid == POLE_BARN_MAIN_GID for n in s_.channel_names}
     main_circuits |= {(g, ch.lower()) for _, g, ch, _ in cfg.borrowed(billing_ym) if g == POLE_BARN_MAIN_GID}
     on_main = sum(_channel_kwh(conn, g, ch, s, e) for g, ch in main_circuits)
     # Power metered at a VACANT site is not split among tenants: it is counted in the owners' share.

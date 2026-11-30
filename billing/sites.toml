@@ -65,12 +65,17 @@ history = [
 #                          as it appears in Emporia - NOT the display name).
 #                          Leave both out for a site with no meter yet: it still
 #                          shares the pools, with no usage of its own.
+#  old_channels : names the circuit had in Emporia before it was renamed. Readings
+#                 are stored under the name they had when downloaded, so past
+#                 months need these. After renaming a circuit in Emporia, put the
+#                 new name in `channel` and add the old one here.
 # ------------------------------------------------------------
 
 [[sites]]
 name = "East Site"
 device_gid = 417380
-channel = "Kelly & Russ"
+channel = "East Site"
+old_channels = ["Kelly & Russ"]   # renamed in Emporia 2026-11-30
 history = [
   { from = "2025-01", people = 2 },
 ]
@@ -78,7 +83,8 @@ history = [
 [[sites]]
 name = "West Site"
 device_gid = 417380
-channel = "Ryan"
+channel = "West Site"
+old_channels = ["Ryan"]           # renamed in Emporia 2026-11-30
 history = [
   { from = "2025-01", people = 1 },
   { from = "2026-07", people = 0 },   # vacant
@@ -88,7 +94,8 @@ history = [
 [[sites]]
 name = "Middle Site"
 device_gid = 417380
-channel = "Marc"
+channel = "Middle Site"
+old_channels = ["Marc"]           # renamed in Emporia 2026-11-30
 history = [
   { from = "2025-01", people = 1 },
   { from = "2026-06", people = 0 },   # vacant
@@ -103,8 +110,9 @@ history = [
   { from = "2026-08", people = 0 },   # unoccupied
 ]
 
-# No Emporia meter yet: it takes its share of the pools (and pays the fee) but has no
-# usage of its own. When it gets a meter, add device_gid and channel lines here.
+# Metered from 2026-11-30 by two clamps on the GROW BARN monitor, named "Yurt" in Emporia
+# (before that, "Grow Lights 2" with a wrong multiplier of 2). Its usage is taken out of the
+# grow barn total so it is not counted twice. Before the meter it only shared the pools.
 # extra_meters: for the billing month `ym` only, bill these circuits' usage to the Yurt (and take
 # it out of the site / grow barn they normally count toward). Optional scale corrects a circuit
 # that Emporia reports wrongly (0.5 = it was reading double).
@@ -113,6 +121,8 @@ history = [
 #   That circuit had a multiplier of 2 set in Emporia, so its readings are halved.
 [[sites]]
 name = "Yurt"
+device_gid = 432079
+channel = "Yurt"
 history = [
   { from = "2026-08", people = 1 },
 ]

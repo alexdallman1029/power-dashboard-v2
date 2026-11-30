@@ -23,6 +23,13 @@ class Site:
     # Billing months when this site's power ran through other Emporia circuits: that usage is
     # billed to this site and taken out of wherever it would otherwise be counted.
     extra_meters: ExtraMeters = ()
+    # Names this circuit had in Emporia before it was renamed. Each day's reading is stored under
+    # the name it had when it was downloaded, so older months are found under these.
+    old_channels: tuple[str, ...] = ()
+
+    @property
+    def channel_names(self) -> tuple[str, ...]:
+        return ((self.channel,) if self.channel else ()) + self.old_channels
 
 
 @dataclass(frozen=True)
@@ -75,7 +82,7 @@ def display_channel_name(cfg: "BillingConfig", device_gid: int, channel_name: st
     channels (so people's names from Emporia never appear), otherwise the channel name."""
     key = (channel_name or "").strip().lower()
     for site in cfg.sites:
-        if site.device_gid == device_gid and site.channel and site.channel.strip().lower() == key:
+        if site.device_gid == device_gid and key in {n.strip().lower() for n in site.channel_names}:
             return site.name
     return channel_name
 
@@ -106,6 +113,7 @@ def load_config(path: Path = CONFIG_PATH) -> BillingConfig:
             channel=s.get("channel"),
             history=_parse_history(s.get("history"), f'site "{s["name"]}"'),
             extra_meters=_parse_extra_meters(s.get("extra_meters", []), s["name"]),
+            old_channels=tuple(str(n).strip() for n in s.get("old_channels", []) if str(n).strip()),
         )
         for s in raw["sites"]
     ]
