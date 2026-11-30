@@ -11,6 +11,7 @@ CONFIG_PATH = Path(__file__).with_name("sites.toml")
 _YM = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
 
 History = tuple[tuple[str, int], ...]  # (from_ym, people), sorted by from_ym
+ExtraMeters = tuple[tuple[str, int, str, float], ...]  # (billing ym, device_gid, channel, scale)
 
 
 @dataclass(frozen=True)
@@ -19,6 +20,9 @@ class Site:
     device_gid: int | None  # None = no Emporia meter (yet)
     channel: str | None
     history: History
+    # Billing months when this site's power ran through other Emporia circuits: that usage is
+    # billed to this site and taken out of wherever it would otherwise be counted.
+    extra_meters: ExtraMeters = ()
 
 
 @dataclass(frozen=True)
@@ -38,6 +42,10 @@ class BillingConfig:
 
     def unbilled(self, ym: str) -> int:
         return _people_for(self.unbilled_history, ym)
+
+    def borrowed(self, ym: str) -> list[tuple[str, int, str, float]]:
+        """(site name, device_gid, channel, scale) for every extra meter billed to a site in this month."""
+        return [(s.name, g, ch, k) for s in self.sites for (m, g, ch, k) in s.extra_meters if m == ym]
 
 
 def _people_for(history: History, ym: str) -> int:
@@ -72,6 +80,19 @@ def display_channel_name(cfg: "BillingConfig", device_gid: int, channel_name: st
     return channel_name
 
 
+def _parse_extra_meters(raw, site: str) -> ExtraMeters:
+    out = []
+    for e in raw:
+        ym = str(e.get("ym", ""))
+        if not _YM.match(ym) or "device_gid" not in e or not str(e.get("channel", "")).strip():
+            raise ValueError(f'sites.toml: site "{site}" extra_meters entries need ym = "YYYY-MM", device_gid and channel')
+        scale = float(e.get("scale", 1.0))
+        if not 0 < scale <= 10:
+            raise ValueError(f'sites.toml: site "{site}" extra_meters scale must be between 0 and 10')
+        out.append((ym, int(e["device_gid"]), str(e["channel"]).strip(), scale))
+    return tuple(out)
+
+
 @lru_cache(maxsize=1)
 def load_config(path: Path = CONFIG_PATH) -> BillingConfig:
     with open(path, "rb") as f:
@@ -84,6 +105,7 @@ def load_config(path: Path = CONFIG_PATH) -> BillingConfig:
             device_gid=int(s["device_gid"]) if "device_gid" in s else None,
             channel=s.get("channel"),
             history=_parse_history(s.get("history"), f'site "{s["name"]}"'),
+            extra_meters=_parse_extra_meters(s.get("extra_meters", []), s["name"]),
         )
         for s in raw["sites"]
     ]

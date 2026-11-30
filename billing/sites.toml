@@ -105,8 +105,18 @@ history = [
 
 # No Emporia meter yet: it takes its share of the pools (and pays the fee) but has no
 # usage of its own. When it gets a meter, add device_gid and channel lines here.
+# extra_meters: for the billing month `ym` only, bill these circuits' usage to the Yurt (and take
+# it out of the site / grow barn they normally count toward). Optional scale corrects a circuit
+# that Emporia reports wrongly (0.5 = it was reading double).
+#   2026-11 (Oct 23 - Nov 22): the Yurt ran off the Middle Site hookup ("Marc") until ~Nov 5, then
+#   two clamps put on ~Nov 10 report under the old name "Grow Lights 2" on the Grow Barn monitor.
+#   That circuit had a multiplier of 2 set in Emporia, so its readings are halved.
 [[sites]]
 name = "Yurt"
 history = [
   { from = "2026-08", people = 1 },
+]
+extra_meters = [
+  { ym = "2026-11", device_gid = 417380, channel = "Marc" },
+  { ym = "2026-11", device_gid = 432079, channel = "Grow Lights 2", scale = 0.5 },
 ]

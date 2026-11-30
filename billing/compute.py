@@ -54,17 +54,40 @@ def _channel_kwh(conn, gid: int, channel_name: str, start: str, end: str) -> flo
     return float(v) if v is not None else 0.0
 
 
+def _same_channel(gid_a, ch_a, gid_b, ch_b) -> bool:
+    return gid_a == gid_b and (ch_a or "").strip().lower() == (ch_b or "").strip().lower()
+
+
 def _site_kwh(conn: sqlite3.Connection, billing_ym: str) -> dict[str, float]:
+    """Each site's own metered kWh. A circuit listed under another site's extra_meters for this
+    month is billed to that site instead (and not to the site that normally owns the circuit)."""
     cfg = load_config()
     start, end = billing_period_for_ym(billing_ym)
-    return {
-        site.name: (
-            _channel_kwh(conn, site.device_gid, site.channel, start.isoformat(), end.isoformat())
-            if site.device_gid is not None and site.channel
-            else 0.0  # no meter yet: shares the pools but has no usage of its own
-        )
-        for site in cfg.sites
-    }
+    s, e = start.isoformat(), end.isoformat()
+    borrowed = cfg.borrowed(billing_ym)
+    out = {}
+    for site in cfg.sites:
+        kwh = 0.0  # no meter yet: shares the pools but has no usage of its own
+        if site.device_gid is not None and site.channel and not any(
+            _same_channel(site.device_gid, site.channel, g, ch) for name, g, ch, _ in borrowed if name != site.name
+        ):
+            kwh = _channel_kwh(conn, site.device_gid, site.channel, s, e)
+        kwh += sum(k * _channel_kwh(conn, g, ch, s, e) for name, g, ch, k in borrowed if name == site.name)
+        out[site.name] = kwh
+    return out
+
+
+def grow_barn_kwh(conn: sqlite3.Connection, billing_ym: str) -> float:
+    """Grow barn power (never billed to tenants), less any of its circuits billed to a site this month."""
+    cfg = load_config()
+    if cfg.grow_barn_device is None:
+        return 0.0
+    start, end = billing_period_for_ym(billing_ym)
+    s, e = start.isoformat(), end.isoformat()
+    total = _device_total_pref_main(conn, cfg.grow_barn_device, s, e)
+    # scale fixes a mis-set Emporia multiplier, so take out the corrected (real) amount
+    lent = sum(k * _channel_kwh(conn, g, ch, s, e) for _, g, ch, k in cfg.borrowed(billing_ym) if g == cfg.grow_barn_device)
+    return max(0.0, total - lent)
 
 
 def vacant_site_usage(conn: sqlite3.Connection, billing_ym: str) -> dict[str, float]:
@@ -103,8 +126,12 @@ def _pool_inputs(conn: sqlite3.Connection, billing_ym: str, people_override: dic
     vacant = [site for site in cfg.sites if site_people[site.name] == 0]
 
     # Sites on the pole barn main panel sit outside the sub-panel, so they are carved out of the
-    # shared shop whether or not anyone lives there.
-    on_main = sum(site_kwh[s_.name] for s_ in cfg.sites if s_.device_gid == POLE_BARN_MAIN_GID)
+    # shared shop whether or not anyone lives there. Counted by circuit, so it holds when a
+    # circuit is billed to another site for a month (extra_meters).
+    main_circuits = {(s_.device_gid, (s_.channel or "").strip().lower()) for s_ in cfg.sites
+                     if s_.device_gid == POLE_BARN_MAIN_GID and s_.channel}
+    main_circuits |= {(g, ch.lower()) for _, g, ch, _ in cfg.borrowed(billing_ym) if g == POLE_BARN_MAIN_GID}
+    on_main = sum(_channel_kwh(conn, g, ch, s, e) for g, ch in main_circuits)
     # Power metered at a VACANT site is not split among tenants: it is counted in the owners' share.
     # (Vacant RV sites are already outside the kitchen/lounge, since that is sub-panel minus RV sites.)
     vacant_kwh = sum(site_kwh[s_.name] for s_ in vacant)
@@ -144,13 +171,7 @@ def owner_share_for_ym(conn: sqlite3.Connection, billing_ym: str) -> dict:
     everyone = billed + unbilled
     pool_kwh = p["base_kwh"] + p["shared_shop_kwh"]
     kwh = pool_kwh * unbilled / everyone if everyone else 0.0
-    cfg = load_config()
-    start, end = billing_period_for_ym(billing_ym)
-    grow = (
-        _device_total_pref_main(conn, cfg.grow_barn_device, start.isoformat(), end.isoformat())
-        if cfg.grow_barn_device is not None
-        else 0.0
-    )
+    grow = grow_barn_kwh(conn, billing_ym)
     return {
         "kwh": kwh,                      # unbilled residents' share of base + shop
         "vacant_kwh": p["vacant_kwh"],   # metered at sites nobody lives in

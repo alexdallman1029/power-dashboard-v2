@@ -14,6 +14,7 @@ from billing.compute import (
     _device_main_kwh,
     _device_total_pref_main,
     _pool_inputs,
+    grow_barn_kwh,
     tenant_charges_for_ym,
     vacant_site_usage,
 )
@@ -70,7 +71,8 @@ def site_cards(conn: sqlite3.Connection, ym: str, people_override: dict | None =
                 "People": p["site_people"][site.name],
                 "Configured": cfg.people(site, ym),
                 "Own meter kWh": p["site_kwh"][site.name],
-                "metered": site.device_gid is not None and bool(site.channel),
+                "metered": (site.device_gid is not None and bool(site.channel))
+                           or any(m == ym for m, _, _, _ in site.extra_meters),
                 "Charge ($)": float(charges.loc[site.name, "Charge ($)"]) if occupied else None,
                 "kWh (calc)": float(charges.loc[site.name, "kWh (calc)"]) if occupied else None,
             }
@@ -150,11 +152,7 @@ def farm_ledger(conn: sqlite3.Connection, months: list[str]) -> pd.DataFrame:
         if t.empty:  # nobody billed: the shared shop is all the owners'
             owners = p["shared_shop_kwh"]
         owners += p["vacant_kwh"]  # power metered at vacant sites is the owners', not the tenants'
-        grow = (
-            _device_total_pref_main(conn, cfg.grow_barn_device, s, e)
-            if cfg.grow_barn_device is not None
-            else 0.0
-        )
+        grow = grow_barn_kwh(conn, ym)
         rows.append(
             {
                 "ym": ym,
