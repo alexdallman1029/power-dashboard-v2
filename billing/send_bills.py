@@ -13,6 +13,8 @@ Each successful send is recorded in data/sent_log.json (month + recipient label 
 skipped if already sent for that billing month. Only successes are recorded, so a re-run retries failures.
 A send limited with --only is a TEST: it is recorded with "test": true and never counts as the real text, so a
 test before the 1st cannot make the scheduled owner preview or tenant texts skip anyone.
+After a real (not --only) run that texts tenants, the owners get a short confirmation listing who
+was texted and anyone it failed for. A re-run where everyone was already texted sends no confirmation.
 Set SHOW_MESSAGES=1 to print message text; by default logs show only lengths, since the repo's logs are public.
 
 Environment (only needed with --send):
@@ -173,6 +175,20 @@ SENT_LOG = "data/sent_log.json"
 SHOW_MESSAGES = os.environ.get("SHOW_MESSAGES") == "1"
 
 
+def build_confirmation(ym: str, sent: list[str], failed: list[str], skipped: list[str]) -> str:
+    """Short text to the owners after the tenant texts: who got one, and who did not."""
+    start, end = billing_period_for_ym(ym)
+    period = f"{start.month}/{start.day} - {end.month}/{end.day}"
+    lines = [f"Tenant texts for power {period}:"]
+    if sent:
+        lines.append("Sent: " + ", ".join(sent) + ".")
+    if skipped:
+        lines.append("Already sent earlier: " + ", ".join(skipped) + ".")
+    if failed:
+        lines.append("NOT SENT: " + ", ".join(failed) + ". Check the GitHub Actions log and re-run.")
+    return "\n".join(lines)
+
+
 def say(label: str, body: str) -> None:
     """Log a message. This repo's Actions logs are public, so by default only its length is shown, never the
     amounts. Set SHOW_MESSAGES=1 on your own computer to see the text."""
@@ -283,6 +299,7 @@ def main() -> int:
         """Send once per billing month per recipient; True on success. Failures are never recorded, so a re-run retries them."""
         if not args.force and not testing and was_sent(log, ym, who):
             print(f"  skipped {who}: already sent for {ym} (use force to send again)")
+            skipped.append(who)
             return True
         try:
             send_sms(number, body)
@@ -293,9 +310,10 @@ def main() -> int:
         if not testing:
             log.append({"ym": ym, "who": who})
         print(f"  sent to {who}" + (" (test)" if testing else ""))
+        sent_now.append(who)
         return True
 
-    failed = []
+    failed, skipped, sent_now = [], [], []
     if owner_body:
         say("Owner", owner_body)
         if args.send:
@@ -312,6 +330,22 @@ def main() -> int:
                 who = m["tenant"] if i == 1 else f"{m['tenant']} #{i}"
                 if not deliver(who, number, m["body"]):
                     failed.append(who)
+
+    # Confirmation to the owners once the tenant texts are done (real runs only, and only if this
+    # run texted someone or something failed -- not on a re-run where everyone was already texted).
+    tenant_failed = [w for w in failed if not w.startswith("Owner")]
+    tenant_sent = [w for w in sent_now if not w.startswith("Owner")]
+    tenant_skipped = [w for w in skipped if not w.startswith("Owner")]
+    if args.send and msgs and not testing and (tenant_sent or tenant_failed):
+        body = build_confirmation(ym, tenant_sent, tenant_failed, tenant_skipped)
+        say("Owner confirmation", body)
+        for i, number in enumerate(phones_for(phones, "Owner"), 1):
+            try:
+                send_sms(number, body)
+                print(f"  confirmation sent to Owner #{i}")
+            except Exception as e:
+                print(f"  FAILED confirmation to Owner #{i}: {e}")
+                failed.append(f"Owner #{i} confirmation")
     return 1 if failed else 0
 
 

@@ -95,3 +95,44 @@ def test_a_test_send_is_not_skipped_after_the_real_one():
     run(log)
     again, _ = run(log, "--only", "East Site")
     assert again == ["+15550000001"]
+
+
+def _run_with_owner(log_path, *flags, fail_for=None):
+    sent = []
+
+    def fake_send(to, body):
+        if fail_for and to == fail_for:
+            raise RuntimeError("HTTP 400")
+        sent.append((to, body))
+
+    phones = dict(PHONES, Owner=["+15559990001", "+15559990002"])
+    env = {"TENANT_PHONES": json.dumps(phones), "RENT_CONFIG": json.dumps(FAKE_RENT)}
+    argv = ["send_bills", "--send", "--mode", "tenants", "--ym", YM, *flags]
+    with mock.patch.object(sb, "SENT_LOG", log_path), mock.patch.object(sb, "send_sms", fake_send), \
+         mock.patch.dict(os.environ, env), mock.patch.object(sys, "argv", argv):
+        code = sb.main()
+    return sent, code
+
+
+def test_owners_get_a_confirmation_after_the_tenant_texts():
+    log = os.path.join(tempfile.mkdtemp(), "sent.json")
+    sent, code = _run_with_owner(log)
+    owner_texts = [b for to, b in sent if to.startswith("+1555999")]
+    assert code == 0 and len(owner_texts) == 2
+    assert "Sent: East Site, West Site, Yurt, Yurt #2." in owner_texts[0] and "NOT SENT" not in owner_texts[0]
+
+
+def test_confirmation_names_a_failure():
+    log = os.path.join(tempfile.mkdtemp(), "sent.json")
+    sent, code = _run_with_owner(log, fail_for="+15550000002")
+    owner_texts = [b for to, b in sent if to.startswith("+1555999")]
+    assert code == 1 and "NOT SENT: West Site." in owner_texts[0]
+
+
+def test_no_confirmation_when_everyone_was_already_texted_or_for_a_test():
+    log = os.path.join(tempfile.mkdtemp(), "sent.json")
+    _run_with_owner(log)
+    again, _ = _run_with_owner(log)
+    assert again == []
+    test, _ = _run_with_owner(os.path.join(tempfile.mkdtemp(), "sent.json"), "--only", "East Site")
+    assert [to for to, _ in test] == ["+15550000001"]
