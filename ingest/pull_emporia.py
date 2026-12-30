@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 import datetime as dt
 from typing import List, Dict, Any, Optional
 
 import pyemvue
+import requests
 from pyemvue.enums import Scale, Unit
 
 from shared.db import get_engine, init_db, upsert_usage_daily, set_kv
@@ -85,6 +87,22 @@ def safe_str(x: Any, default: Optional[str] = None) -> Optional[str]:
         return default
     s = str(x).strip()
     return s if s else default
+
+
+def with_retries(call, attempts: int = 4, first_delay: float = 5.0):
+    """
+    Run call(), trying again after a timeout or dropped connection.
+    Waits 5s, 10s, then 20s. The last failure is raised so the run still fails.
+    """
+    for attempt in range(1, attempts + 1):
+        try:
+            return call()
+        except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as e:
+            if attempt == attempts:
+                raise
+            delay = first_delay * 2 ** (attempt - 1)
+            print(f"Emporia request failed ({type(e).__name__}); retrying in {delay:.0f}s")
+            time.sleep(delay)
 
 
 # ------------------------
@@ -194,12 +212,14 @@ def fetch_daily_kwh(
     start_utc = ensure_tz_aware_utc(start_utc)
     end_utc = ensure_tz_aware_utc(end_utc)
 
-    usage_over_time, start_time = vue.get_chart_usage(
-        channel,
-        start_utc,
-        end_utc,
-        scale=Scale.DAY.value,
-        unit=Unit.KWH.value,
+    usage_over_time, start_time = with_retries(
+        lambda: vue.get_chart_usage(
+            channel,
+            start_utc,
+            end_utc,
+            scale=Scale.DAY.value,
+            unit=Unit.KWH.value,
+        )
     )
 
     start_time = ensure_tz_aware_utc(start_time)
@@ -237,10 +257,11 @@ def main(days_back: int = 40, channel_mode: str = "main_only") -> int:
     engine = get_engine()
     init_db(engine)
 
-    vue = pyemvue.PyEmVue()
-    vue.login(username=username, password=password)
+    # The library's default 10s read timeout is too short when Emporia is slow.
+    vue = pyemvue.PyEmVue(read_timeout=30.0)
+    with_retries(lambda: vue.login(username=username, password=password))
 
-    devices = vue.get_devices()
+    devices = with_retries(vue.get_devices)
     channels = choose_channels(devices, mode=channel_mode)
 
     if not channels:
